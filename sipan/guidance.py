@@ -149,6 +149,5 @@ MODEL_UNAVAILABLE_NOTICE = (
     "el resultado se basa solo en reglas documentadas."
 )
 SYNTHETIC_MODEL_NOTICE = (
-    "Prototipo académico: el modelo se entrenó con mensajes sintéticos y puede equivocarse con "
-    "redacciones nuevas."
+    "El clasificador disponible se entrenó con mensajes sintéticos. No hay una validación con reportes reales revisados que permita estimar su desempeño en ofertas reales; usa estas señales como orientación y verifica el caso por canales oficiales."
 )

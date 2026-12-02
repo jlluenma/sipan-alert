@@ -1,4 +1,4 @@
-const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8015/api'
+const BASE_URL = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8015/api'
 
 export function communityPhotoUrl(postId, position, moderation) {
   return `${BASE_URL}/community/${postId}/photos/${position}${moderation ? '/preview' : ''}`
@@ -16,13 +16,29 @@ export async function request(path, options = {}) {
   return body
 }
 
+async function transcribe(audio) {
+  const response = await fetch(`${BASE_URL}/transcribe`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': audio.type.split(';', 1)[0] || 'audio/webm' },
+    body: audio,
+  })
+  const body = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(body.detail || 'No se pudo transcribir el audio.')
+  return body
+}
+
 export const api = {
   me: () => request('/auth/me'),
   login: (data) => request('/auth/login', { method: 'POST', body: JSON.stringify(data) }),
   register: (data) => request('/auth/register', { method: 'POST', body: JSON.stringify(data) }),
   logout: () => request('/auth/logout', { method: 'POST' }),
   analyze: (text) => request('/analyze', { method: 'POST', body: JSON.stringify({ text }) }),
-  chat: (question, topic) => request('/chat', { method: 'POST', body: JSON.stringify({ question, topic }) }),
+  transcribe,
+  chat: (question, topic, history = []) => request('/chat', {
+    method: 'POST',
+    body: JSON.stringify({ question, topic, history }),
+  }),
   chatTopics: () => request('/chat/topics'),
   report: (text) => request('/reports', { method: 'POST', body: JSON.stringify({ text, consent: true }) }),
   myReports: () => request('/reports/mine'),

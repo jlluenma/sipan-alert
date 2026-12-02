@@ -19,13 +19,7 @@ const INPUT_MODES = [
   ['photo', 'Por foto', 'image'],
   ['voice', 'Por voz', 'mic'],
 ]
-const VOICE_ERRORS = {
-  'not-allowed': 'Permite el acceso al micrófono en tu navegador e inténtalo de nuevo.',
-  'service-not-allowed': 'Tu navegador bloqueó el dictado. Revisa sus permisos.',
-  'audio-capture': 'No se pudo acceder al micrófono. Comprueba que esté conectado.',
-  'no-speech': 'No se detectó voz. Intenta de nuevo y habla cerca del micrófono.',
-  network: 'El dictado perdió la conexión. Inténtalo de nuevo.',
-}
+const MAX_VOICE_SECONDS = 20
 
 const labels = {
   pago_anticipado: 'Pago por adelantado', acceso_invasivo: 'Acceso invasivo',
@@ -59,21 +53,25 @@ function Analyzer({ user, onLogin, onResult }) {
   const [submitting, setSubmitting] = useState(false)
   const [mode, setMode] = useState('text')
   const [dictating, setDictating] = useState('')
-  const recognition = useRef(null)
+  const [voiceTranscribed, setVoiceTranscribed] = useState(false)
+  const voiceRecorder = useRef(null)
+  const voiceStream = useRef(null)
+  const voiceChunks = useRef([])
+  const voiceTimer = useRef(null)
   const photoPicker = useRef(null)
   const camera = useRef(null)
   const cameraVideo = useRef(null)
   const [cameraActive, setCameraActive] = useState(false)
   const [cameraReady, setCameraReady] = useState(false)
   const [captures, setCaptures] = useState([])
-  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
+  const voiceAvailable = Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder)
   const tooLong = text.length > MAX_OFFER_LENGTH
   const busy = Boolean(reading || dictating) || submitting
 
   useEffect(() => () => {
-    const session = recognition.current
-    recognition.current = null
-    session?.abort()
+    clearTimeout(voiceTimer.current)
+    voiceRecorder.current?.stream?.getTracks?.().forEach(track => track.stop())
+    voiceStream.current?.getTracks?.().forEach(track => track.stop())
     const stream = camera.current
     camera.current = null
     stream?.getTracks?.().forEach(track => track.stop())
@@ -142,51 +140,73 @@ function Analyzer({ user, onLogin, onResult }) {
   function changeMode(nextMode) {
     closeCamera()
     setMode(nextMode)
+    if (nextMode === 'voice') setVoiceTranscribed(false)
     setError('')
     setNotice('')
   }
 
-  function startDictation() {
-    if (!SpeechRecognition || busy || recognition.current) return
+  async function startDictation() {
+    if (!voiceAvailable || busy || voiceRecorder.current) return
     setError('')
     setNotice('')
-    const session = new SpeechRecognition()
-    recognition.current = session
-    session.lang = 'es-PE'
-    session.onstart = () => {
-      if (recognition.current === session) setDictating('Escuchando…')
-    }
-    session.onresult = event => {
-      if (recognition.current !== session) return
-      const spoken = event.results[event.resultIndex][0].transcript.trim()
-      if (spoken) {
-        setText(previous => [previous, spoken].filter(Boolean).join('\n\n'))
-        setNotice('Revisa el texto dictado antes de analizar la oferta.')
-      }
-    }
-    session.onerror = event => {
-      if (recognition.current !== session) return
-      setError(VOICE_ERRORS[event.error] || 'No se pudo transcribir la voz. Inténtalo de nuevo.')
-    }
-    session.onend = () => {
-      if (recognition.current !== session) return
-      recognition.current = null
-      setDictating('')
-    }
+    setVoiceTranscribed(false)
     try {
-      session.start()
-      setDictating('Activando micrófono…')
-    } catch {
-      recognition.current = null
-      setError('No se pudo iniciar el dictado. Revisa el permiso del micrófono.')
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      voiceStream.current = stream
+      const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'].find(type => MediaRecorder.isTypeSupported(type))
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
+      voiceRecorder.current = recorder
+      voiceChunks.current = []
+      recorder.ondataavailable = event => { if (event.data.size) voiceChunks.current.push(event.data) }
+      recorder.onerror = () => setError('Ocurrió un error al grabar. Revisa el micrófono e inténtalo de nuevo.')
+      recorder.onstop = async () => {
+        clearTimeout(voiceTimer.current)
+        stream.getTracks().forEach(track => track.stop())
+        voiceStream.current = null
+        voiceRecorder.current = null
+        const blob = new Blob(voiceChunks.current, { type: recorder.mimeType || mimeType || 'audio/webm' })
+        voiceChunks.current = []
+        setDictating('Transcribiendo audio con Gemini.')
+        try {
+          const { transcript } = await api.transcribe(blob)
+          const spoken = transcript.trim()
+          if (!spoken) throw new Error('No se detectó voz clara. Inténtalo de nuevo.')
+          const combined = [text, spoken].filter(Boolean).join('\n\n')
+          if (combined.length > MAX_OFFER_LENGTH) {
+            setError('La transcripción superaría el límite de ' + MAX_OFFER_LENGTH + ' caracteres. Reduce el texto e inténtalo de nuevo.')
+            return
+          }
+          setText(combined)
+          setVoiceTranscribed(true)
+        } catch (err) {
+          setError(err.message)
+        } finally {
+          setDictating('')
+        }
+      }
+      recorder.start()
+      setDictating('Grabando audio.')
+      voiceTimer.current = setTimeout(() => {
+        if (recorder.state === 'recording') recorder.stop()
+      }, MAX_VOICE_SECONDS * 1000)
+    } catch (err) {
+      voiceStream.current?.getTracks?.().forEach(track => track.stop())
+      voiceStream.current = null
+      voiceRecorder.current = null
+      setDictating('')
+      setError(err.name === 'NotAllowedError'
+        ? 'Permite el acceso al micrófono en el navegador e inténtalo de nuevo.'
+        : 'No se pudo iniciar la grabación. Comprueba el micrófono y la conexión segura del sitio.')
     }
   }
 
   function stopDictation() {
-    recognition.current?.stop()
-    setDictating('Finalizando dictado…')
+    clearTimeout(voiceTimer.current)
+    if (voiceRecorder.current?.state === 'recording') {
+      voiceRecorder.current.stop()
+      setDictating('Finalizando grabación.')
+    }
   }
-
   async function readPhotos(event) {
     const photos = Array.from(event.target.files)
     event.target.value = ''
@@ -316,18 +336,18 @@ function Analyzer({ user, onLogin, onResult }) {
         <span className="analyzer__source-icon sa-icon" aria-hidden="true">{dictating ? 'graphic_eq' : 'mic'}</span>
         <div className="analyzer__source-copy">
           <strong>{dictating || 'Dicta la oferta'}</strong>
-          <small>{SpeechRecognition ? 'Lee el mensaje en voz alta para convertirlo en texto.' : 'El dictado no está disponible en este navegador. Usa texto o foto.'}</small>
+          <small>{voiceAvailable ? 'Graba hasta ' + MAX_VOICE_SECONDS + ' segundos para transcribir la oferta.' : 'La grabación requiere un navegador compatible y una conexión segura.'}</small>
         </div>
-        {SpeechRecognition && (
+        {voiceAvailable && (
           <button
             className="analyzer__source-action"
             type="button"
-            onClick={!user ? onLogin : dictating ? stopDictation : startDictation}
-            disabled={submitting || Boolean(dictating && dictating !== 'Escuchando…')}
-          >{dictating ? 'Detener dictado' : 'Iniciar dictado'}</button>
+            onClick={!user ? onLogin : dictating === 'Grabando audio.' ? stopDictation : startDictation}
+            disabled={submitting || Boolean(dictating && dictating !== 'Grabando audio.')}
+          >{dictating === 'Grabando audio.' ? 'Detener grabación' : 'Iniciar grabación'}</button>
         )}
       </div>}
-      {mode === 'voice' && SpeechRecognition && <small className="analyzer__privacy">El navegador puede usar un servicio en línea para transcribir.</small>}
+      {mode === 'voice' && voiceAvailable && !voiceTranscribed && <small className="analyzer__privacy">El audio se envía a Gemini para transcribirlo. No incluyas datos personales.</small>}
       <div className="analyzer__status" role="status">
         {dictating ? <span className="analyzer__sr-only">{dictating}</span> : reading || notice}
       </div>
@@ -357,7 +377,7 @@ function Result({ result, onBack, user }) {
   const [consent, setConsent] = useState(false); const [report, setReport] = useState(null); const [error, setError] = useState('')
   const all = [...result.signals, ...result.possibleSignals]
   async function submitReport() { setError(''); try { setReport(await api.report(result.analyzedText)) } catch (err) { setError(err.message) } }
-return <main className="page result"><button className="link-button" onClick={onBack}>← Nuevo análisis</button><p className="eyebrow">RESULTADO ORIENTATIVO</p><h1>{all.length ? `Encontramos ${all.length} posible${all.length > 1 ? 's' : ''} señal${all.length > 1 ? 'es' : ''}` : 'Verificación necesaria'}</h1><p className="muted">{result.modelAvailable ? 'Resultado combinado con reglas y modelo.' : 'El modelo no está disponible; se aplicaron las reglas documentadas.'}</p><AnnotatedMessage result={result}/><ExternalVerification verification={result.verification}/>{all.map(signal => <article className="signal" key={signal.label}><span className="signal__icon">!</span><div><h2>{result.possibleSignals.includes(signal) ? 'Posible: ' : ''}{signal.title}</h2><p>{signal.explanation}</p><small>{signal.source} · confianza {signal.confidence}</small><p><b>Qué hacer:</b> {signal.recommendations[0]}</p></div></article>)}<ResultActions result={result}/><section className="report-card"><h2>¿Quieres reportar esta oferta a SipánAlert?</h2><p>Un revisor humano evaluará el aporte. Esto no es una denuncia oficial ni confirma fraude.</p>{user ? <>{!report ? <><label className="consent"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> Autorizo guardar el texto anonimizado para revisión humana.</label><button className="primary" disabled={!consent} onClick={submitReport}>⚑ Reportar para revisión</button></> : <div className="success"><b>Reporte recibido.</b><br />Código de eliminación: <code>{report.deletionCode}</code></div>}</> : <p className="error">Inicia sesión para reportar esta oferta.</p>}{error && <p className="error">{error}</p>}</section></main>
+return <main className="page result"><button className="link-button" onClick={onBack}>← Nuevo análisis</button><p className="eyebrow">RESULTADO ORIENTATIVO</p><h1>{all.length ? `Encontramos ${all.length} posible${all.length > 1 ? 's' : ''} señal${all.length > 1 ? 'es' : ''}` : 'Verificación necesaria'}</h1><p className="muted">{result.modelAvailable ? 'El analizador aplicó reglas y un clasificador.' : 'El modelo no está disponible; se aplicaron las reglas documentadas.'}</p>{(result.notices || []).map((notice, index) => <p className="analysis-disclosure" role="note" key={index}>{notice}</p>)}<AnnotatedMessage result={result}/><ExternalVerification verification={result.verification}/>{all.map(signal => <article className="signal" key={signal.label}><span className="signal__icon">!</span><div><h2>{result.possibleSignals.includes(signal) ? 'Posible: ' : ''}{signal.title}</h2><p>{signal.explanation}</p><small>{signal.source} · confianza {signal.confidence}</small><p><b>Qué hacer:</b> {signal.recommendations[0]}</p></div></article>)}<ResultActions result={result}/><section className="report-card"><h2>¿Quieres reportar esta oferta a SipánAlert?</h2><p>Un revisor humano evaluará el aporte. Esto no es una denuncia oficial ni confirma fraude.</p>{user ? <>{!report ? <><label className="consent"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> Autorizo guardar el texto anonimizado para revisión humana.</label><button className="primary" disabled={!consent} onClick={submitReport}>⚑ Reportar para revisión</button></> : <div className="success"><b>Reporte recibido.</b><br />Código de eliminación: <code>{report.deletionCode}</code></div>}</> : <p className="error">Inicia sesión para reportar esta oferta.</p>}{error && <p className="error">{error}</p>}</section></main>
 }
 
 function Account({ user, onAuth, onLogout, go, initialTab }) {
@@ -386,8 +406,12 @@ function ChatWidget() {
   useEffect(() => { api.chatTopics().then(data => { setMessages([{ role: 'bot', text: data.message }]); setChoices(data.choices) }).catch(() => {}) }, [])
   async function send(value = question) {
     const content = value.trim(); if (!content || loading) return
+    const history = messages.slice(1).slice(-8).map(item => ({
+      role: item.role === 'user' ? 'user' : 'model',
+      text: item.text,
+    }))
     setMessages(items => [...items, { role: 'user', text: content }]); setQuestion(''); setLoading(true)
-    try { const reply = await api.chat(content, topic); setTopic(reply.topic); setMessages(items => [...items, { role: 'bot', text: reply.message, fallback: reply.provider === 'local' }]); setChoices((reply.choices || []).map(choice => Array.isArray(choice) ? choice[0] : choice)); setSource(reply.sourceUrl ? { name: reply.sourceName, url: reply.sourceUrl } : null) }
+    try { const reply = await api.chat(content, topic, history); setTopic(reply.topic); setMessages(items => [...items, { role: 'bot', text: reply.message, fallback: reply.provider === 'local' }]); setChoices((reply.choices || []).map(choice => Array.isArray(choice) ? choice[0] : choice)); setSource(reply.sourceUrl ? { name: reply.sourceName, url: reply.sourceUrl } : null) }
     catch { setMessages(items => [...items, { role: 'bot', text: 'No pude responder ahora. Si hay amenazas, guarda evidencia y llama al 1818.', fallback: true }]) }
     finally { setLoading(false) }
   }

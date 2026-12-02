@@ -15,6 +15,14 @@ TOPICS = (
 
 def answer(question: str) -> str:
     normalized = strip_accents(question.casefold())
+    if re.search(r"estaf|fraud|robar|engan", normalized):
+        return (
+            "Siento que te haya pasado. No puedo confirmar qué ocurrió, pero si enviaste dinero:\n\n"
+            "- No envíes más pagos ni compartas claves o códigos.\n"
+            "- Contacta cuanto antes a tu banco o billetera para reportar la operación.\n"
+            "- Guarda comprobantes, capturas y mensajes.\n"
+            "- Puedes denunciar en una comisaría o al 1818. Si hay peligro inmediato, llama al 105."
+        )
     if re.search(r"segur|legitim|confiable|senales|resultado", normalized) and not any(
         re.search(pattern, normalized) for _, pattern, _, _ in TOPICS
     ):

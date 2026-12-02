@@ -4,10 +4,11 @@ from binascii import Error as Base64Error
 from io import BytesIO
 from typing import Annotated
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 from sqlalchemy import text
+from sipan.auth import ROLE_ADMIN
 from sipan.persistence.database import session_scope
 from sipan.preprocessing import anonymize
 
@@ -36,7 +37,14 @@ def normalize_photo(encoded):
         raise HTTPException(422, 'Usa fotos JPG, PNG o WebP válidas de hasta 5 MB y 25 megapíxeles.')
 
 
-def community_router(current_user,reviewer):
+def posts_for_role(posts, roles):
+    """Hide attached-photo positions from everyone except administrators."""
+    if ROLE_ADMIN in roles:
+        return posts
+    return [{**post, 'photos': []} for post in posts]
+
+
+def community_router(current_user, reviewer, administrator):
     router=APIRouter(prefix='/api/community')
     class Publication(BaseModel):
         alias: str=Field(min_length=2,max_length=40)
@@ -95,9 +103,11 @@ def community_router(current_user,reviewer):
             session.execute(text('INSERT INTO community_reactions(post_id,owner_id) VALUES (:id,:owner) ON CONFLICT DO NOTHING'),{'id':post_id,'owner':UUID(user['id'])})
         return {'status':'registrado'}
     @router.get('')
-    def feed():
+    def feed(request: Request):
+        session_user = request.session.get('user') or {}
         with session_scope() as session:
-            return [dict(row) for row in session.execute(text(f"SELECT {POST_FIELDS} FROM community_posts WHERE status='publicado' ORDER BY created_at DESC LIMIT 100")).mappings()]
+            posts = [dict(row) for row in session.execute(text(f"SELECT {POST_FIELDS} FROM community_posts WHERE status='publicado' ORDER BY created_at DESC LIMIT 100")).mappings()]
+        return posts_for_role(posts, session_user.get('roles', []))
     @router.post('',status_code=201)
     def publish(payload:NewPublication,user=Depends(current_user)):
         if not payload.consent: raise HTTPException(400,'Autoriza la publicación antes de enviarla.')
@@ -113,7 +123,8 @@ def community_router(current_user,reviewer):
     @router.get('/pending')
     def pending(user=Depends(reviewer)):
         with session_scope() as session:
-            return [dict(row) for row in session.execute(text(f"SELECT {POST_FIELDS} FROM community_posts WHERE status='pendiente' ORDER BY created_at")).mappings()]
+            posts = [dict(row) for row in session.execute(text(f"SELECT {POST_FIELDS} FROM community_posts WHERE status='pendiente' ORDER BY created_at")).mappings()]
+        return posts_for_role(posts, user.get('roles', []))
     def photo_response(post_id, position, status):
         with session_scope() as session:
             image = session.scalar(text("""
@@ -126,11 +137,11 @@ def community_router(current_user,reviewer):
         return Response(image, media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
 
     @router.get('/{post_id}/photos/{position}')
-    def public_photo(post_id: UUID, position: int):
+    def public_photo(post_id: UUID, position: int, _: dict = Depends(administrator)):
         return photo_response(post_id, position, 'publicado')
 
     @router.get('/{post_id}/photos/{position}/preview')
-    def pending_photo(post_id: UUID, position: int, user=Depends(reviewer)):
+    def pending_photo(post_id: UUID, position: int, _: dict = Depends(administrator)):
         return photo_response(post_id, position, 'pendiente')
     @router.post('/{post_id}/review')
     def review(post_id:UUID,payload:Decision,user=Depends(reviewer)):

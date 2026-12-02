@@ -130,12 +130,65 @@ def test_gemini_faq_sends_only_anonymized_text(monkeypatch):
     body = capturing.last_request.data.decode("utf-8")
     sent = json.loads(body)
     parts = sent["contents"][0]["parts"][0]["text"]
+    assert sent["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "MINIMAL"
+    assert "gemini-3.5-flash-lite:generateContent" in capturing.last_request.full_url
 
     # El numero crudo no debe viajar.
     assert SECRET_PHONE not in parts
     assert "12345678" not in parts
     # Los marcadores de anonimizacion si deben aparecer.
     assert "[TELEFONO]" in parts or "[DNI]" in parts
+
+
+def test_gemini_faq_keeps_anonymized_conversation_history(monkeypatch):
+    """Gemini recibe turnos previos en orden y anonimizados."""
+    capturing = _CapturingUrlopen(
+        {"candidates": [{"content": {"parts": [{"text": json.dumps({"message": "ok", "choices": []})}]}}]}
+    )
+    monkeypatch.setattr(gemini_faq, "urlopen", capturing)
+
+    gemini_faq.generate_answer(
+        "¿Qué hago ahora?",
+        api_key="fake-key",
+        history=(
+            ("user", f"Me llamaron al {SECRET_PHONE} y me pidieron pagar."),
+            ("model", "No envíes dinero y guarda los mensajes."),
+        ),
+    )
+
+    assert capturing.last_request is not None
+    contents = json.loads(capturing.last_request.data.decode("utf-8"))["contents"]
+    assert [turn["role"] for turn in contents] == ["user", "model", "user"]
+    first_message = contents[0]["parts"][0]["text"]
+    assert SECRET_PHONE not in first_message
+    assert "[TELEFONO]" in first_message
+
+
+def test_chat_endpoint_passes_conversation_history(monkeypatch):
+    """El endpoint pasa los turnos anteriores al generador de Gemini."""
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    captured = {}
+
+    def fake_generate(question, api_key, history=()):
+        captured["question"] = question
+        captured["api_key"] = api_key
+        captured["history"] = history
+        return SimpleNamespace(message="Siento que te haya pasado.", choices=())
+
+    monkeypatch.setattr(api_main, "generate_answer", fake_generate)
+
+    result = api_main.chat(api_main.ChatInput(
+        question="¿Qué hago ahora?",
+        history=[api_main.ChatTurn(role="user", text="Me estafaron.")],
+    ))
+
+    assert captured == {
+        "question": "¿Qué hago ahora?",
+        "api_key": "fake-key",
+        "history": (("user", "Me estafaron."),),
+    }
+    assert result["provider"] == "gemini"
+    assert result["message"] == "Siento que te haya pasado."
 
 
 def test_web_verification_sends_only_anonymized_query(monkeypatch):

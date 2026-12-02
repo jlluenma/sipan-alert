@@ -1,14 +1,12 @@
 import { useEffect, useState } from 'react'
 import { api } from './api'
-import ReviewPanel from './ReviewPanel'
 import PanelModules, { PanelIcon } from './PanelModules'
 import PanelNotifications from './PanelNotifications'
 import './panel.css'
 
 export default function PanelApp() {
-  const [notifications,setNotifications] = useState(false)
   const [section,setSection] = useState('home'), [accountMenu,setAccountMenu] = useState(false)
-const modules = [['home','Inicio'],['reports','Reportes'],['community','Comunidad'],['learning','Aprendizaje continuo'],['patterns','Patrones'],['dataset','Dataset evolutivo'],['users','Usuarios'],['settings','Configuración']]
+const modules = [['home','Inicio'],['reports','Reportes'],['community','Comunidad'],['learning','Aprendizaje continuo'],['patterns','Patrones'],['dataset','Dataset evolutivo'],['users','Usuarios']]
   const [user,setUser] = useState(null), [ready,setReady] = useState(false)
   const [email,setEmail] = useState(''), [password,setPassword] = useState(''), [error,setError] = useState('')
   const authorized = account => account?.roles.some(role => ['administrador','revisor'].includes(role))

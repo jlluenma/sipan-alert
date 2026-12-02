@@ -116,7 +116,7 @@ function PublisherEvidence({ entity }) {
       <dl className="investigation__identifiers">{item.terms.map(term => <div key={term.label}>
         <dt>{term.label}</dt><dd>{term.value}</dd>
       </div>)}</dl>
-      <p><strong>Ejemplo publicado.</strong> {item.example}</p>
+      <p><strong>Dato publicado en la ficha.</strong> {item.example}</p>
       <p><strong>Datos personales.</strong> {item.dataDisclosure}</p>
       <small>Los datos y condiciones corresponden a lo que declara el proveedor en su ficha pública.</small>
       <a href={item.url} target="_blank" rel="noreferrer">Consultar ficha del desarrollador ↗</a>
@@ -322,7 +322,7 @@ export default function EntityInvestigation({ user, onLogin, onCommunity, onAnal
     {screen !== 'profile' && <form className="investigation__search" onSubmit={search}>
       <label htmlFor="entity-query">Nombre o identificador</label>
       <input id="entity-query" value={query} onChange={event => setQuery(event.target.value)}
-        required minLength={3} maxLength={120} placeholder="Ejemplo: Sol Dinero" />
+        required minLength={3} maxLength={120} placeholder="Nombre, dominio o identificador de Android" />
       <button className="primary" disabled={Boolean(busy) || query.trim().length < 3}>
         {busy === 'catalog' ? 'Buscando…' : 'Buscar'}
       </button>

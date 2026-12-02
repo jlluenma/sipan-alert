@@ -42,6 +42,12 @@ export function createResultPdf({ result, summary, shared, context, situation, s
   }
 
   y += 3
+  if (result.notices?.length) {
+    y += 2
+    write('Alcance y limitaciones', 12, true)
+    result.notices.forEach(notice => write(notice, 9))
+  }
+
   write('Reportes parecidos', 15, true)
   write(summary)
   if (shared.length) write(`Señales frecuentes: ${shared.join(', ')}.`)

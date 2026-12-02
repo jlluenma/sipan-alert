@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import logging
+from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
@@ -10,11 +11,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy.exc import SQLAlchemyError
+from dotenv import load_dotenv
+
+# FastAPI does not load .env files automatically. Resolve this one relative to
+# the project, so `uvicorn api.main:app` works regardless of the shell's cwd.
+load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
 
 from sipan.analyzer import AnalysisResult, Signal, analyze
 from sipan.auth import AuthService, ROLE_ADMIN, ROLE_REVIEWER
 from sipan.faq import FOLLOW_UPS, TOPICS, answer, matching_topic
 from sipan.gemini_faq import generate_answer
+from sipan.gemini_audio import AudioTranscriptionError, MAX_AUDIO_BYTES, SUPPORTED_AUDIO_TYPES, transcribe_audio
 from sipan.guidance import LABEL_INFO, SOURCES
 from sipan.novelty import compare_reviewed_reports, find_patterns
 from sipan.persistence.database import DatabaseNotConfigured
@@ -24,7 +31,7 @@ from sipan.services import AccountService, LearningService, ReportService
 app = FastAPI(title="SipánAlert API", version="1.0.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_credentials=True,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
@@ -47,6 +54,8 @@ class AnalysisInput(BaseModel):
     text: str = Field(max_length=3000)
 
 
+
+
 class ReportInput(BaseModel):
     text: str = Field(max_length=3000)
     consent: bool
@@ -58,9 +67,15 @@ class ReviewInput(BaseModel):
     note: str = Field(default="", max_length=2000)
 
 
+class ChatTurn(BaseModel):
+    role: Literal["user", "model"]
+    text: str = Field(min_length=1, max_length=3000)
+
+
 class ChatInput(BaseModel):
     question: str = Field(min_length=3, max_length=400)
     topic: str | None = None
+    history: list[ChatTurn] = Field(default_factory=list, max_length=8)
 
 
 class DuplicateInput(BaseModel):
@@ -91,6 +106,36 @@ def current_user(request: Request) -> dict:
     return user
 
 
+@app.post("/api/transcribe")
+async def transcribe_voice(request: Request, _: dict = Depends(current_user)) -> dict:
+    """Transcribe un audio breve y efímero; el contenido no se guarda en la base de datos."""
+    mime_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if mime_type not in SUPPORTED_AUDIO_TYPES:
+        raise HTTPException(status_code=415, detail="Formato de audio no compatible.")
+    try:
+        content_length = int(request.headers.get("content-length", "0"))
+    except ValueError:
+        content_length = 0
+    if content_length > MAX_AUDIO_BYTES:
+        raise HTTPException(status_code=413, detail="El audio supera el límite de 8 MB.")
+    audio_parts = bytearray()
+    async for part in request.stream():
+        audio_parts.extend(part)
+        if len(audio_parts) > MAX_AUDIO_BYTES:
+            raise HTTPException(status_code=413, detail="El audio supera el límite de 8 MB.")
+    if not audio_parts:
+        raise HTTPException(status_code=422, detail="No se recibió audio.")
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="La transcripción por voz no está configurada.")
+    try:
+        return {"transcript": transcribe_audio(bytes(audio_parts), mime_type, api_key)}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except AudioTranscriptionError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 def reviewer(user: dict = Depends(current_user)) -> dict:
     if not set(user["roles"]).intersection({ROLE_REVIEWER, ROLE_ADMIN}):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No tienes acceso al panel de revisión.")
@@ -104,7 +149,7 @@ def administrator(user: dict = Depends(current_user)) -> dict:
 
 
 from api.community import community_router
-app.include_router(community_router(current_user, reviewer))
+app.include_router(community_router(current_user, reviewer, administrator))
 
 
 def _signal(signal: Signal) -> dict:
@@ -135,7 +180,11 @@ def _analysis(result: AnalysisResult) -> dict:
 
 @app.get("/api/health")
 def health() -> dict:
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "geminiConfigured": bool(os.getenv("GEMINI_API_KEY", "").strip()),
+        "databaseConfigured": bool(os.getenv("DATABASE_URL", "").strip()),
+    }
 
 
 @app.post("/api/auth/register", status_code=status.HTTP_201_CREATED)
@@ -215,7 +264,8 @@ def investigation_news(payload: EntityQuery, _: dict = Depends(current_user)):
 def chat(payload: ChatInput) -> dict:
     """Asistente preventivo: Gemini si está configurado, catálogo local si no."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    reply = generate_answer(payload.question, api_key) if api_key else None
+    history = tuple((turn.role, turn.text) for turn in payload.history)
+    reply = generate_answer(payload.question, api_key, history=history) if api_key else None
     topic = matching_topic(payload.question)
     previous = next((item for item in TOPICS if item[2] == payload.topic), None)
     follow_up = None
@@ -228,7 +278,7 @@ def chat(payload: ChatInput) -> dict:
                 break
     choices = list(reply.choices) if reply else [item[0] for item in FOLLOW_UPS[topic[2]]] if topic else [item[0] for item in TOPICS]
     return {
-        "message": follow_up or (reply.message if reply else answer(payload.question)),
+        "message": reply.message if reply else follow_up or answer(payload.question),
         "choices": choices,
         "provider": "gemini" if reply else "local",
         "topic": topic[2] if topic else payload.topic,

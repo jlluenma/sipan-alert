@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { api } from './api'
-import DemoDashboard from './DemoDashboard'
 
 const categories = { pago_anticipado: 'Pago anticipado', acceso_invasivo: 'Acceso invasivo', amenaza_presion: 'Amenaza o presión', condiciones_opacas: 'Condiciones opacas' }
 
